@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Optional, Dict, Any
 import logging
+from contextlib import asynccontextmanager
 
 from together_ai_integration import TogetherAIClient
 from v4_endpoints_integration import V4EndpointsHandler
@@ -19,22 +20,6 @@ from mcp_server import MCPServer
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# Initialize FastAPI app
-app = FastAPI(
-    title="DRIVA Chatbot API",
-    description="AI-powered chatbot with agentic capabilities",
-    version="1.0.0"
-)
-
-# Configure CORS
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],  # Configure this based on your frontend domain
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
 # Initialize components
 together_ai_client = None
 v4_handler = None
@@ -42,29 +27,12 @@ llama_agent = None
 mcp_server = None
 
 
-class ChatRequest(BaseModel):
-    """Request model for chat endpoint"""
-    prompt: str
-    user_id: Optional[str] = None
-    session_id: Optional[str] = None
-    context: Optional[Dict[str, Any]] = None
-
-
-class ChatResponse(BaseModel):
-    """Response model for chat endpoint"""
-    response: str
-    action_type: str  # 'read' or 'write'
-    executed_endpoint: Optional[str] = None
-    data: Optional[Dict[str, Any]] = None
-    success: bool
-    message: Optional[str] = None
-
-
-@app.on_event("startup")
-async def startup_event():
-    """Initialize all components on startup"""
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Lifespan context manager for startup and shutdown events"""
     global together_ai_client, v4_handler, llama_agent, mcp_server
     
+    # Startup
     logger.info("Initializing DRIVA Chatbot API...")
     
     try:
@@ -88,13 +56,48 @@ async def startup_event():
     except Exception as e:
         logger.error(f"Error during startup: {str(e)}")
         raise
-
-
-@app.on_event("shutdown")
-async def shutdown_event():
-    """Cleanup on shutdown"""
+    
+    yield
+    
+    # Shutdown
     logger.info("Shutting down DRIVA Chatbot API...")
     # Add any cleanup logic here
+
+
+# Initialize FastAPI app with lifespan
+app = FastAPI(
+    title="DRIVA Chatbot API",
+    description="AI-powered chatbot with agentic capabilities",
+    version="1.0.0",
+    lifespan=lifespan
+)
+
+# Configure CORS
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # Configure this based on your frontend domain
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+class ChatRequest(BaseModel):
+    """Request model for chat endpoint"""
+    prompt: str
+    user_id: Optional[str] = None
+    session_id: Optional[str] = None
+    context: Optional[Dict[str, Any]] = None
+
+
+class ChatResponse(BaseModel):
+    """Response model for chat endpoint"""
+    response: str
+    action_type: str  # 'read' or 'write'
+    executed_endpoint: Optional[str] = None
+    data: Optional[Dict[str, Any]] = None
+    success: bool
+    message: Optional[str] = None
 
 
 @app.get("/")
