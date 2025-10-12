@@ -13,8 +13,9 @@ python-dotenv==1.0.1
 # Together AI Integration
 together==1.1.0
 
-# LLaMA Agent (placeholder - update with actual package when available)
-# llama-agents==0.1.0
+# LangChain for Agentic Flow
+langchain==0.1.9
+langchain-community==0.0.24
 
 # Logging and Monitoring
 python-json-logger==2.0.7

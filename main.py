@@ -48,9 +48,9 @@ async def lifespan(app: FastAPI):
         llama_agent = LLaMAAgent()
         logger.info("LLaMA Agent initialized")
         
-        # Initialize MCP Server
-        mcp_server = MCPServer()
-        logger.info("MCP Server initialized")
+        # Initialize MCP Server with V4 handler and LLaMA agent for recovery points support
+        mcp_server = MCPServer(v4_handler=v4_handler, llama_agent=llama_agent)
+        logger.info("MCP Server initialized with Recovery Points support")
         
         logger.info("All components initialized successfully")
     except Exception as e:
@@ -127,13 +127,13 @@ async def health_check():
 @app.post("/api/chat", response_model=ChatResponse)
 async def process_chat(request: ChatRequest):
     """
-    Main chat endpoint that processes user prompts
+    Main chat endpoint that processes user prompts with Recovery Points support
     
     Flow:
     1. Receive user prompt
     2. Send to Together AI inference endpoint
-    3. Determine action type (read/write)
-    4. Execute appropriate V4 endpoint
+    3. Use LLaMA Agent to determine action and method
+    4. Execute appropriate V4 endpoint/method
     5. Return response with data
     """
     try:
@@ -151,22 +151,59 @@ async def process_chat(request: ChatRequest):
             model_response=model_response
         )
         
+        logger.info(f"Agent decision: action={agent_decision['action_type']}, "
+                   f"method={agent_decision.get('method')}, "
+                   f"endpoint={agent_decision['endpoint']}")
+        
         # Step 3: Execute appropriate endpoint based on action type
-        if agent_decision["action_type"] == "read":
+        # Check if agent provided a specific method (for recovery points)
+        if agent_decision.get("method"):
+            # Execute specific V4 handler method (recovery points operations)
+            method_name = agent_decision["method"]
+            if hasattr(v4_handler, method_name):
+                method = getattr(v4_handler, method_name)
+                # Combine parameters and data for the method call
+                kwargs = {**agent_decision.get("parameters", {})}
+                # Add data for write operations
+                if agent_decision.get("data"):
+                    # Check if method expects 'recovery_point_data', 'restore_config', etc.
+                    if "create" in method_name:
+                        kwargs["recovery_point_data"] = agent_decision["data"]
+                    elif "restore" in method_name:
+                        kwargs["restore_config"] = agent_decision["data"]
+                    elif "replicate" in method_name:
+                        kwargs["replication_config"] = agent_decision["data"]
+                    elif "expiration" in method_name:
+                        kwargs["expiration_config"] = agent_decision["data"]
+                
+                result = await method(**kwargs)
+                logger.info(f"Executed method {method_name}: success={result.get('success')}")
+            else:
+                logger.error(f"Method {method_name} not found in V4 handler")
+                result = {"success": False, "error": f"Method {method_name} not found"}
+        
+        # Fallback to generic endpoint execution
+        elif agent_decision["action_type"] == "read":
             # Execute GET endpoint
             result = await v4_handler.execute_read_action(
                 endpoint=agent_decision["endpoint"],
                 parameters=agent_decision["parameters"]
             )
-        elif agent_decision["action_type"] == "write":
+        elif agent_decision["action_type"] in ["write", "restore", "replicate"]:
             # Execute POST endpoint
             result = await v4_handler.execute_write_action(
                 endpoint=agent_decision["endpoint"],
                 data=agent_decision["data"]
             )
+        elif agent_decision["action_type"] == "delete":
+            # Execute DELETE endpoint
+            result = await v4_handler.execute_delete_action(
+                endpoint=agent_decision["endpoint"],
+                parameters=agent_decision["parameters"]
+            )
         else:
             # No action needed, just return response
-            result = {"data": None}
+            result = {"success": True, "data": None}
         
         # Step 4: Format and return response
         return ChatResponse(
@@ -174,12 +211,12 @@ async def process_chat(request: ChatRequest):
             action_type=agent_decision["action_type"],
             executed_endpoint=agent_decision.get("endpoint"),
             data=result.get("data"),
-            success=True,
-            message="Request processed successfully"
+            success=result.get("success", True),
+            message=result.get("message", "Request processed successfully")
         )
         
     except Exception as e:
-        logger.error(f"Error processing chat request: {str(e)}")
+        logger.error(f"Error processing chat request: {str(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 

@@ -10,6 +10,7 @@ An AI-powered chatbot API built with FastAPI that processes user prompts, uses A
 - 🌐 **RESTful API**: Built with FastAPI for high performance
 - 📊 **MCP Server**: Model Context Protocol for managing conversation context
 - 🔌 **V4 Integration**: Seamlessly integrates with existing V4 endpoints
+- 📸 **Recovery Points API**: Full integration with Nutanix Data Protection (8 endpoints)
 
 ## Project Structure
 
@@ -150,13 +151,42 @@ flake8 .
 mypy .
 ```
 
+## Recovery Points API Integration
+
+✅ **Fully integrated with Nutanix Data Protection v4.0 APIs**
+
+The application now includes complete integration with all Recovery Points (snapshots) APIs:
+
+- List recovery points with filtering and pagination
+- Get, create, and delete recovery points
+- Restore VMs from recovery points
+- Replicate recovery points to remote clusters
+- Manage expiration times
+- Get VM-specific recovery point details
+
+**Documentation:**
+- `RECOVERY_POINTS_API.md` - Complete API documentation
+- `RECOVERY_POINTS_QUICK_REF.md` - Quick reference guide
+- `V4_INTEGRATION_SUMMARY.md` - Integration summary
+
+**Configuration:**
+```bash
+V4_API_BASE_URL=https://localhost:9440/api/dataprotection/v4.0/config
+V4_USERNAME=admin
+V4_PASSWORD=Nutanix.123
+```
+
+**Test:** `python3 v4_endpoints_integration.py`
+
 ## Implementation Tasks
 
 - [x] Main FastAPI application structure
 - [x] Together AI integration module
 - [x] V4 endpoints integration
 - [x] LLaMA Agent implementation
+- [x] LLaMA Agent - Recovery Points support
 - [x] MCP Server implementation
+- [x] Recovery Points API integration (all 8 endpoints)
 - [ ] Frontend chatbot integration (@md.shahnawaz)
 - [ ] Streaming responses (SSE)
 - [ ] Advanced entity extraction (NER)
