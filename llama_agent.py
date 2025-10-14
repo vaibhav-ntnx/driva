@@ -67,7 +67,7 @@ class LLaMAAgent:
     
     def _load_resource_patterns(self) -> Dict[str, List[str]]:
         """
-        Load resource type patterns for recovery points
+        Load resource type patterns for recovery points and entities
         
         Returns:
             Dictionary mapping resource types to keyword patterns
@@ -80,6 +80,20 @@ class LLaMAAgent:
             "vm_recovery_point": [
                 r"vm snapshot|vm recovery point|virtual machine snapshot",
                 r"vm backup|vm restore point"
+            ],
+            "vm": [
+                r"\bvm\b|virtual machine|vms\b",
+                r"virtual machines"
+            ],
+            "volume_group": [
+                r"volume group|vg\b|vgs\b|volume groups",
+                r"storage group|disk group"
+            ],
+            "protection_summary": [
+                r"protection|protected|unprotected|coverage",
+                r"entity protection|protection status|protection summary",
+                r"which entities are protected|what is protected",
+                r"backup coverage|backup status"
             ]
         }
     
@@ -291,6 +305,10 @@ class LLaMAAgent:
         if resource_type == "recovery_point":
             return self._map_recovery_point_endpoint(action_type, entities)
         
+        # Entity operations mapping (VMs, VGs, Protection Summary)
+        if resource_type in ["vm", "volume_group", "protection_summary"]:
+            return self._map_entity_endpoint(action_type, resource_type, entities)
+        
         # Generic endpoint mapping for other resources
         endpoint_map = {
             ActionType.READ: {
@@ -444,6 +462,92 @@ class LLaMAAgent:
             "reasoning": "Defaulting to list recovery points"
         }
     
+    def _map_entity_endpoint(
+        self,
+        action_type: ActionType,
+        resource_type: str,
+        entities: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """
+        Map entity operations (VMs, VGs, protection summary) to specific V4 handler methods
+        
+        Args:
+            action_type: Type of action
+            resource_type: Type of resource (vm, volume_group, protection_summary)
+            entities: Extracted entities
+            
+        Returns:
+            Dictionary with method name and parameters for entity operations
+        """
+        # Protection summary always uses READ action
+        if resource_type == "protection_summary":
+            params = {}
+            if "vm_limit" in entities:
+                params["vm_limit"] = entities["vm_limit"]
+            if "vg_limit" in entities:
+                params["vg_limit"] = entities["vg_limit"]
+            
+            return {
+                "endpoint": "/vms and /volume-groups",  # Uses list endpoints
+                "method": "get_entity_protection_summary",
+                "parameters": params,
+                "data": {},
+                "confidence": 0.95,
+                "reasoning": "Getting entity protection summary using list VM and VG endpoints"
+            }
+        
+        # VM operations
+        elif resource_type == "vm":
+            if action_type == ActionType.READ:
+                params = {}
+                if "limit" in entities:
+                    params["limit"] = entities["limit"]
+                if "page" in entities:
+                    params["page"] = entities["page"]
+                if "filter" in entities:
+                    params["filter"] = entities["filter"]
+                
+                return {
+                    "endpoint": "/vms",
+                    "method": "list_vms",
+                    "parameters": params,
+                    "data": {},
+                    "confidence": 0.9,
+                    "reasoning": "Listing VMs"
+                }
+        
+        # Volume Group operations
+        elif resource_type == "volume_group":
+            if action_type == ActionType.READ:
+                params = {}
+                if "limit" in entities:
+                    params["limit"] = entities["limit"]
+                if "page" in entities:
+                    params["page"] = entities["page"]
+                if "filter" in entities:
+                    params["filter"] = entities["filter"]
+                if "expand" in entities:
+                    params["expand"] = entities["expand"]
+                
+                return {
+                    "endpoint": "/volume-groups",
+                    "method": "list_volume_groups",
+                    "parameters": params,
+                    "data": {},
+                    "confidence": 0.9,
+                    "reasoning": "Listing volume groups"
+                }
+        
+        # Default fallback
+        return {
+            "endpoint": "/data",
+            "method": "execute_read_action",
+            "parameters": {},
+            "data": {},
+            "confidence": 0.3,
+            "reasoning": "Unknown entity operation"
+        }
+    
     def _determine_resource_type(
         self,
         entities: Dict[str, Any],
@@ -464,8 +568,24 @@ class LLaMAAgent:
         response_text = model_response.get("text", "").lower()
         combined_text = f"{prompt_text} {response_text}"
         
-        # Check for recovery point patterns first (higher priority)
+        # Check for protection summary patterns first (highest priority for specific queries)
+        if "protection_summary" in self.resource_patterns:
+            for pattern in self.resource_patterns["protection_summary"]:
+                if re.search(pattern, combined_text):
+                    logger.debug(f"Detected resource type: protection_summary")
+                    return "protection_summary"
+        
+        # Check for recovery point patterns (high priority)
+        if "recovery_point" in self.resource_patterns:
+            for pattern in self.resource_patterns["recovery_point"]:
+                if re.search(pattern, combined_text):
+                    logger.debug(f"Detected resource type: recovery_point")
+                    return "recovery_point"
+        
+        # Check for other resource types (VM, VG, etc.)
         for resource_type, patterns in self.resource_patterns.items():
+            if resource_type in ["protection_summary", "recovery_point"]:
+                continue  # Already checked above
             for pattern in patterns:
                 if re.search(pattern, combined_text):
                     logger.debug(f"Detected resource type: {resource_type}")

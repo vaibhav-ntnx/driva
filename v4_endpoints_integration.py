@@ -7,6 +7,7 @@ Owner: @Vaibhav
 
 import os
 import logging
+import uuid
 from typing import Dict, Any, Optional, List
 import httpx
 from dotenv import load_dotenv
@@ -18,6 +19,16 @@ logger = logging.getLogger(__name__)
 
 class V4EndpointsHandler:
     """Handler for V4 API endpoints integration"""
+    
+    @staticmethod
+    def _generate_request_id() -> str:
+        """
+        Generate a unique NTNX-Request-Id (UUID v4)
+        
+        Returns:
+            UUID string in the format required by Nutanix API
+        """
+        return str(uuid.uuid4())
     
     def __init__(self):
         """Initialize V4 endpoints handler"""
@@ -42,7 +53,14 @@ class V4EndpointsHandler:
             verify=False  # Disable SSL certificate verification
         )
         
+        # Extract PC base URL for VM and VG API endpoints
+        # Base URL format: https://{pc-ip}:9440/api/dataprotection/v4.0/config
+        import re
+        match = re.search(r'(https?://[^/]+)', self.base_url)
+        self.pc_base_url = match.group(1) if match else "https://localhost:9440"
+        
         logger.info(f"V4 Endpoints handler initialized with base URL: {self.base_url}")
+        logger.info(f"PC base URL extracted: {self.pc_base_url}")
     
     async def execute_read_action(
         self,
@@ -94,7 +112,8 @@ class V4EndpointsHandler:
         self,
         endpoint: str,
         data: Dict[str, Any],
-        method: str = "POST"
+        method: str = "POST",
+        request_id: Optional[str] = None
     ) -> Dict[str, Any]:
         """
         Execute a write action using POST/PUT/PATCH endpoint
@@ -103,19 +122,26 @@ class V4EndpointsHandler:
             endpoint: The V4 endpoint path
             data: Data to send in the request body
             method: HTTP method (POST, PUT, PATCH)
+            request_id: Optional NTNX-Request-Id, will be auto-generated if not provided
             
         Returns:
             Dictionary containing the response data
         """
         try:
-            logger.info(f"Executing WRITE action ({method}) on endpoint: {endpoint}")
+            # Generate request ID if not provided (REQUIRED for all POST/PUT/PATCH)
+            if not request_id:
+                request_id = self._generate_request_id()
+            
+            headers = {"NTNX-Request-Id": request_id}
+            
+            logger.info(f"Executing WRITE action ({method}) on endpoint: {endpoint} with Request-Id: {request_id}")
             
             if method.upper() == "POST":
-                response = await self.client.post(endpoint, json=data)
+                response = await self.client.post(endpoint, json=data, headers=headers)
             elif method.upper() == "PUT":
-                response = await self.client.put(endpoint, json=data)
+                response = await self.client.put(endpoint, json=data, headers=headers)
             elif method.upper() == "PATCH":
-                response = await self.client.patch(endpoint, json=data)
+                response = await self.client.patch(endpoint, json=data, headers=headers)
             else:
                 raise ValueError(f"Unsupported HTTP method: {method}")
             
@@ -150,7 +176,8 @@ class V4EndpointsHandler:
     async def execute_delete_action(
         self,
         endpoint: str,
-        parameters: Optional[Dict[str, Any]] = None
+        parameters: Optional[Dict[str, Any]] = None,
+        request_id: Optional[str] = None
     ) -> Dict[str, Any]:
         """
         Execute a delete action using DELETE endpoint
@@ -158,14 +185,21 @@ class V4EndpointsHandler:
         Args:
             endpoint: The V4 endpoint path
             parameters: Query parameters for the request
+            request_id: Optional NTNX-Request-Id, will be auto-generated if not provided
             
         Returns:
             Dictionary containing the response data
         """
         try:
-            logger.info(f"Executing DELETE action on endpoint: {endpoint}")
+            # Generate request ID if not provided (REQUIRED for all DELETE)
+            if not request_id:
+                request_id = self._generate_request_id()
             
-            response = await self.client.delete(endpoint, params=parameters)
+            headers = {"NTNX-Request-Id": request_id}
+            
+            logger.info(f"Executing DELETE action on endpoint: {endpoint} with Request-Id: {request_id}")
+            
+            response = await self.client.delete(endpoint, params=parameters, headers=headers)
             response.raise_for_status()
             
             result = response.json() if response.content else {}
@@ -341,11 +375,13 @@ class V4EndpointsHandler:
             Dictionary containing task ID to monitor the creation progress
         """
         try:
-            logger.info("Creating recovery point")
+            # Generate request ID if not provided
+            if not request_id:
+                request_id = self._generate_request_id()
             
-            headers = {}
-            if request_id:
-                headers["NTNX-Request-Id"] = request_id
+            headers = {"NTNX-Request-Id": request_id}
+            
+            logger.info(f"Creating recovery point with Request-Id: {request_id}")
             
             response = await self.client.post("/recovery-points", json=recovery_point_data, headers=headers)
             response.raise_for_status()
@@ -392,11 +428,13 @@ class V4EndpointsHandler:
             Dictionary containing task ID to monitor the deletion progress
         """
         try:
-            logger.info(f"Deleting recovery point: {ext_id}")
+            # Generate request ID if not provided
+            if not request_id:
+                request_id = self._generate_request_id()
             
-            headers = {}
-            if request_id:
-                headers["NTNX-Request-Id"] = request_id
+            headers = {"NTNX-Request-Id": request_id}
+            
+            logger.info(f"Deleting recovery point: {ext_id} with Request-Id: {request_id}")
             
             response = await self.client.delete(f"/recovery-points/{ext_id}", headers=headers)
             response.raise_for_status()
@@ -474,29 +512,140 @@ class V4EndpointsHandler:
                 "endpoint": f"/recovery-points/{recovery_point_ext_id}/vm-recovery-points/{vm_recovery_point_ext_id}"
             }
     
+    def _build_recovery_point_restoration_spec(
+        self,
+        cluster_ext_id: Optional[str] = None,
+        vm_recovery_point_ext_ids: Optional[List[str]] = None,
+        volume_group_overrides: Optional[List[Dict[str, Any]]] = None
+    ) -> Dict[str, Any]:
+        """
+        Build a valid RecoveryPointRestorationSpec with required $objectType fields
+        
+        Args:
+            cluster_ext_id: Optional cluster external ID (required for cloud recovery points)
+            vm_recovery_point_ext_ids: List of VM recovery point external IDs to restore
+            volume_group_overrides: List of volume group recovery point configurations
+            
+        Returns:
+            Properly formatted restoration specification
+        """
+        spec = {
+            "$objectType": "dataprotection.v4.config.RecoveryPointRestorationSpec"
+        }
+        
+        # Add cluster ID if provided
+        if cluster_ext_id:
+            spec["clusterExtId"] = cluster_ext_id
+        
+        # Add VM recovery point overrides (must have at least 1 item if included)
+        if vm_recovery_point_ext_ids and len(vm_recovery_point_ext_ids) > 0:
+            spec["vmRecoveryPointRestoreOverrides"] = [
+                {
+                    "vmRecoveryPointExtId": vm_ext_id,
+                    "$objectType": "dataprotection.v4.config.VmRecoveryPointRestoreOverride"
+                }
+                for vm_ext_id in vm_recovery_point_ext_ids[:30]  # Max 30 items
+            ]
+        
+        # Add volume group recovery point overrides (must have at least 1 item if included)
+        if volume_group_overrides and len(volume_group_overrides) > 0:
+            vg_overrides = []
+            for vg_override in volume_group_overrides[:30]:  # Max 30 items
+                override_spec = {
+                    "volumeGroupRecoveryPointExtId": vg_override.get("volumeGroupRecoveryPointExtId"),
+                    "$objectType": "dataprotection.v4.config.VolumeGroupRecoveryPointRestoreOverride"
+                }
+                
+                # Add volume group override spec if provided
+                if "volumeGroupOverrideSpec" in vg_override:
+                    vg_spec = vg_override["volumeGroupOverrideSpec"]
+                    vg_spec["$objectType"] = "dataprotection.v4.config.VolumeGroupOverrideSpec"
+                    override_spec["volumeGroupOverrideSpec"] = vg_spec
+                
+                vg_overrides.append(override_spec)
+            
+            spec["volumeGroupRecoveryPointRestoreOverrides"] = vg_overrides
+        
+        return spec
+    
     async def restore_from_recovery_point(
         self,
         ext_id: str,
-        restore_config: Dict[str, Any],
-        request_id: Optional[str] = None
+        restore_config: Optional[Dict[str, Any]] = None,
+        request_id: Optional[str] = None,
+        cluster_ext_id: Optional[str] = None,
+        vm_recovery_point_ext_ids: Optional[List[str]] = None,
+        volume_group_overrides: Optional[List[Dict[str, Any]]] = None
     ) -> Dict[str, Any]:
         """
         Restore entities from a recovery point
         
         Args:
             ext_id: External ID of the recovery point to restore from
-            restore_config: Restoration configuration data
+            restore_config: Optional pre-built restoration configuration (will be validated)
             request_id: Optional NTNX-Request-Id for tracking
+            cluster_ext_id: Optional cluster external ID (required for cloud recovery points)
+            vm_recovery_point_ext_ids: Optional list of specific VM recovery points to restore
+            volume_group_overrides: Optional list of volume group recovery point configurations
             
         Returns:
             Dictionary containing task ID to monitor the restore progress
+            
+        Note:
+            If restore_config is not provided, a spec will be built from the other parameters.
+            If no specific VMs or volume groups are specified, ALL entities in the recovery
+            point will be restored.
         """
         try:
             logger.info(f"Restoring from recovery point: {ext_id}")
             
-            headers = {}
-            if request_id:
-                headers["NTNX-Request-Id"] = request_id
+            # Build or validate restore config
+            if restore_config is None:
+                # Build config from parameters
+                restore_config = self._build_recovery_point_restoration_spec(
+                    cluster_ext_id=cluster_ext_id,
+                    vm_recovery_point_ext_ids=vm_recovery_point_ext_ids,
+                    volume_group_overrides=volume_group_overrides
+                )
+                logger.info("Built restoration spec from parameters")
+            else:
+                # Ensure $objectType is present in provided config
+                if "$objectType" not in restore_config:
+                    restore_config["$objectType"] = "dataprotection.v4.config.RecoveryPointRestorationSpec"
+                    logger.warning("Added missing $objectType to restore_config")
+                
+                # Validate arrays have at least 1 item if present
+                if "vmRecoveryPointRestoreOverrides" in restore_config:
+                    vm_overrides = restore_config["vmRecoveryPointRestoreOverrides"]
+                    if not isinstance(vm_overrides, list) or len(vm_overrides) == 0:
+                        logger.warning("Removing empty vmRecoveryPointRestoreOverrides array")
+                        del restore_config["vmRecoveryPointRestoreOverrides"]
+                    else:
+                        # Ensure each override has $objectType
+                        for override in vm_overrides:
+                            if "$objectType" not in override:
+                                override["$objectType"] = "dataprotection.v4.config.VmRecoveryPointRestoreOverride"
+                
+                if "volumeGroupRecoveryPointRestoreOverrides" in restore_config:
+                    vg_overrides = restore_config["volumeGroupRecoveryPointRestoreOverrides"]
+                    if not isinstance(vg_overrides, list) or len(vg_overrides) == 0:
+                        logger.warning("Removing empty volumeGroupRecoveryPointRestoreOverrides array")
+                        del restore_config["volumeGroupRecoveryPointRestoreOverrides"]
+                    else:
+                        # Ensure each override has $objectType
+                        for override in vg_overrides:
+                            if "$objectType" not in override:
+                                override["$objectType"] = "dataprotection.v4.config.VolumeGroupRecoveryPointRestoreOverride"
+            
+            logger.info(f"Restore config: {restore_config}")
+            
+            # Generate request ID if not provided
+            if not request_id:
+                request_id = self._generate_request_id()
+            
+            headers = {"NTNX-Request-Id": request_id}
+            
+            logger.info(f"Restoring with Request-Id: {request_id}")
             
             endpoint = f"/recovery-points/{ext_id}/$actions/restore"
             response = await self.client.post(endpoint, json=restore_config, headers=headers)
@@ -518,7 +667,8 @@ class V4EndpointsHandler:
                 "success": False,
                 "error": f"HTTP {e.response.status_code}",
                 "message": e.response.text,
-                "endpoint": f"/recovery-points/{ext_id}/$actions/restore"
+                "endpoint": f"/recovery-points/{ext_id}/$actions/restore",
+                "details": e.response.text
             }
         except Exception as e:
             logger.error(f"Error restoring from recovery point: {str(e)}")
@@ -546,11 +696,13 @@ class V4EndpointsHandler:
             Dictionary containing task ID to monitor the replication progress
         """
         try:
-            logger.info(f"Replicating recovery point: {ext_id}")
+            # Generate request ID if not provided
+            if not request_id:
+                request_id = self._generate_request_id()
             
-            headers = {}
-            if request_id:
-                headers["NTNX-Request-Id"] = request_id
+            headers = {"NTNX-Request-Id": request_id}
+            
+            logger.info(f"Replicating recovery point: {ext_id} with Request-Id: {request_id}")
             
             endpoint = f"/recovery-points/{ext_id}/$actions/replicate"
             response = await self.client.post(endpoint, json=replication_config, headers=headers)
@@ -600,11 +752,13 @@ class V4EndpointsHandler:
             Dictionary containing task ID to monitor the operation progress
         """
         try:
-            logger.info(f"Setting expiration time for recovery point: {ext_id}")
+            # Generate request ID if not provided
+            if not request_id:
+                request_id = self._generate_request_id()
             
-            headers = {}
-            if request_id:
-                headers["NTNX-Request-Id"] = request_id
+            headers = {"NTNX-Request-Id": request_id}
+            
+            logger.info(f"Setting expiration time for recovery point: {ext_id} with Request-Id: {request_id}")
             
             endpoint = f"/recovery-points/{ext_id}/$actions/set-expiration-time"
             response = await self.client.post(endpoint, json=expiration_config, headers=headers)
@@ -640,6 +794,283 @@ class V4EndpointsHandler:
         """Close the HTTP client"""
         await self.client.aclose()
         logger.info("V4 Endpoints handler closed")
+    
+    # ==================== ENTITY LISTING METHODS ====================
+    
+    async def list_vms(
+        self,
+        page: Optional[int] = None,
+        limit: Optional[int] = None,
+        filter: Optional[str] = None,
+        orderby: Optional[str] = None,
+        select: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        List all VMs with optional filtering and pagination
+        Uses VMM v4.0 API endpoint
+        
+        Args:
+            page: Page number for pagination (0-based)
+            limit: Number of items per page
+            filter: OData filter expression
+            orderby: OData orderby expression
+            select: OData select expression
+            
+        Returns:
+            Dictionary containing list of VMs
+        """
+        try:
+            logger.info("Listing VMs")
+            
+            params = {}
+            if page is not None:
+                params["$page"] = page
+            if limit is not None:
+                params["$limit"] = limit
+            if filter:
+                params["$filter"] = filter
+            if orderby:
+                params["$orderby"] = orderby
+            if select:
+                params["$select"] = select
+            
+            # Construct full URL for VM endpoint
+            vm_endpoint = f"{self.pc_base_url}/api/vmm/v4.0/ahv/config/vms"
+            
+            response = await self.client.get(vm_endpoint, params=params)
+            response.raise_for_status()
+            
+            data = response.json()
+            logger.info(f"Successfully retrieved {len(data.get('data', []))} VMs")
+            
+            return {
+                "success": True,
+                "data": data,
+                "endpoint": "/api/vmm/v4.0/ahv/config/vms"
+            }
+            
+        except httpx.HTTPStatusError as e:
+            logger.error(f"HTTP error listing VMs: {e.response.status_code} - {e.response.text}")
+            return {
+                "success": False,
+                "error": f"HTTP {e.response.status_code}",
+                "message": e.response.text,
+                "endpoint": "/api/vmm/v4.0/ahv/config/vms"
+            }
+        except Exception as e:
+            logger.error(f"Error listing VMs: {str(e)}")
+            return {
+                "success": False,
+                "error": str(e),
+                "endpoint": "/api/vmm/v4.0/ahv/config/vms"
+            }
+    
+    async def list_volume_groups(
+        self,
+        page: Optional[int] = None,
+        limit: Optional[int] = None,
+        filter: Optional[str] = None,
+        orderby: Optional[str] = None,
+        select: Optional[str] = None,
+        expand: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        List all volume groups with optional filtering and pagination
+        Uses Volumes v4.0 API endpoint
+        
+        Args:
+            page: Page number for pagination (0-based)
+            limit: Number of items per page
+            filter: OData filter expression
+            orderby: OData orderby expression
+            select: OData select expression
+            expand: OData expand expression
+            
+        Returns:
+            Dictionary containing list of volume groups
+        """
+        try:
+            logger.info("Listing volume groups")
+            
+            params = {}
+            if page is not None:
+                params["$page"] = page
+            if limit is not None:
+                params["$limit"] = limit
+            if filter:
+                params["$filter"] = filter
+            if orderby:
+                params["$orderby"] = orderby
+            if select:
+                params["$select"] = select
+            if expand:
+                params["$expand"] = expand
+            
+            # Construct full URL for VG endpoint
+            vg_endpoint = f"{self.pc_base_url}/api/volumes/v4.0/config/volume-groups"
+            
+            response = await self.client.get(vg_endpoint, params=params)
+            response.raise_for_status()
+            
+            data = response.json()
+            logger.info(f"Successfully retrieved {len(data.get('data', []))} volume groups")
+            
+            return {
+                "success": True,
+                "data": data,
+                "endpoint": "/api/volumes/v4.0/config/volume-groups"
+            }
+            
+        except httpx.HTTPStatusError as e:
+            logger.error(f"HTTP error listing volume groups: {e.response.status_code} - {e.response.text}")
+            return {
+                "success": False,
+                "error": f"HTTP {e.response.status_code}",
+                "message": e.response.text,
+                "endpoint": "/api/volumes/v4.0/config/volume-groups"
+            }
+        except Exception as e:
+            logger.error(f"Error listing volume groups: {str(e)}")
+            return {
+                "success": False,
+                "error": str(e),
+                "endpoint": "/api/volumes/v4.0/config/volume-groups"
+            }
+    
+    async def get_entity_protection_summary(
+        self,
+        vm_limit: Optional[int] = None,
+        vg_limit: Optional[int] = None
+    ) -> Dict[str, Any]:
+        """
+        Get a comprehensive summary of entity protection status
+        
+        Uses the protectionType field from VM and VG entities to determine 
+        protection status directly, without needing to correlate with recovery points.
+        
+        Args:
+            vm_limit: Maximum number of VMs to check (None for all)
+            vg_limit: Maximum number of VGs to check (None for all)
+            
+        Returns:
+            Dictionary containing:
+            - summary: Overall statistics
+            - protected_vms: List of protected VMs with details
+            - unprotected_vms: List of unprotected VMs with details
+            - protected_vgs: List of protected VGs with details
+            - unprotected_vgs: List of unprotected VGs with details
+        """
+        try:
+            logger.info("Generating entity protection summary using protectionType field")
+            
+            # Fetch entities in parallel
+            import asyncio
+            vms_result, vgs_result = await asyncio.gather(
+                self.list_vms(limit=vm_limit),
+                self.list_volume_groups(limit=vg_limit),
+                return_exceptions=True
+            )
+            
+            # Handle exceptions
+            if isinstance(vms_result, Exception):
+                logger.error(f"Error fetching VMs: {str(vms_result)}")
+                vms_result = {"success": False, "data": {"data": []}}
+            
+            if isinstance(vgs_result, Exception):
+                logger.error(f"Error fetching VGs: {str(vgs_result)}")
+                vgs_result = {"success": False, "data": {"data": []}}
+            
+            # Extract entities
+            vms = vms_result.get("data", {}).get("data", [])
+            vgs = vgs_result.get("data", {}).get("data", [])
+            
+            # Categorize VMs based on protectionType field
+            protected_vms = []
+            unprotected_vms = []
+            
+            for vm in vms:
+                vm_ext_id = vm.get("extId")
+                vm_name = vm.get("name", "Unknown")
+                protection_type = vm.get("protectionType", "UNKNOWN")
+                
+                vm_info = {
+                    "extId": vm_ext_id,
+                    "name": vm_name,
+                    "protectionType": protection_type
+                }
+                
+                # Check if VM is protected (protectionType != "UNPROTECTED")
+                if protection_type and protection_type.upper() != "UNPROTECTED":
+                    protected_vms.append(vm_info)
+                else:
+                    unprotected_vms.append(vm_info)
+            
+            # Categorize VGs based on protectionType field
+            protected_vgs = []
+            unprotected_vgs = []
+            
+            for vg in vgs:
+                vg_ext_id = vg.get("extId")
+                vg_name = vg.get("name", "Unknown")
+                protection_type = vg.get("protectionType", "UNKNOWN")
+                
+                vg_info = {
+                    "extId": vg_ext_id,
+                    "name": vg_name,
+                    "protectionType": protection_type
+                }
+                
+                # Check if VG is protected (protectionType != "UNPROTECTED")
+                if protection_type and protection_type.upper() != "UNPROTECTED":
+                    protected_vgs.append(vg_info)
+                else:
+                    unprotected_vgs.append(vg_info)
+            
+            # Calculate summary statistics
+            total_vms = len(vms)
+            total_vgs = len(vgs)
+            total_entities = total_vms + total_vgs
+            
+            protected_vm_count = len(protected_vms)
+            protected_vg_count = len(protected_vgs)
+            total_protected = protected_vm_count + protected_vg_count
+            
+            unprotected_vm_count = len(unprotected_vms)
+            unprotected_vg_count = len(unprotected_vgs)
+            total_unprotected = unprotected_vm_count + unprotected_vg_count
+            
+            protection_percentage = (total_protected / total_entities * 100) if total_entities > 0 else 0
+            
+            summary = {
+                "total_entities": total_entities,
+                "total_vms": total_vms,
+                "total_vgs": total_vgs,
+                "total_protected": total_protected,
+                "protected_vms_count": protected_vm_count,
+                "protected_vgs_count": protected_vg_count,
+                "total_unprotected": total_unprotected,
+                "unprotected_vms_count": unprotected_vm_count,
+                "unprotected_vgs_count": unprotected_vg_count,
+                "protection_percentage": round(protection_percentage, 2)
+            }
+            
+            logger.info(f"Protection summary: {total_protected}/{total_entities} entities protected ({protection_percentage:.2f}%)")
+            
+            return {
+                "success": True,
+                "summary": summary,
+                "protected_vms": protected_vms,
+                "unprotected_vms": unprotected_vms,
+                "protected_vgs": protected_vgs,
+                "unprotected_vgs": unprotected_vgs
+            }
+            
+        except Exception as e:
+            logger.error(f"Error generating entity protection summary: {str(e)}")
+            return {
+                "success": False,
+                "error": str(e)
+            }
 
 
 # Example usage and testing

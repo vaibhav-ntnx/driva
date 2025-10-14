@@ -22,17 +22,32 @@ class Settings(BaseSettings):
     app_env: str = os.getenv("APP_ENV", "development")
     log_level: str = os.getenv("LOG_LEVEL", "INFO")
     
+    # AI Provider Selection (together_ai or nai)
+    ai_provider: str = os.getenv("AI_PROVIDER", "together_ai")
+    
     # Together AI
     together_ai_api_key: str = os.getenv("TOGETHER_AI_API_KEY", "")
     together_ai_base_url: str = os.getenv("TOGETHER_AI_BASE_URL", "https://api.together.xyz/v1")
     together_ai_model: str = os.getenv("TOGETHER_AI_MODEL", "meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo")
     
+    # NAI (Nutanix AI)
+    nai_api_key: str = os.getenv("NAI_API_KEY", "")
+    nai_base_url: str = os.getenv("NAI_BASE_URL", "https://nai-dre.beta.p10y.ntnxdpro.com/api/v1")
+    nai_model: str = os.getenv("NAI_MODEL", "llama-70b-4b-objects")
+    
     # V4 API
     v4_api_base_url: str = os.getenv("V4_API_BASE_URL", "http://localhost:8080/api/v4")
     v4_api_key: str = os.getenv("V4_API_KEY", "")
+    v4_username: str = os.getenv("V4_USERNAME", "admin")
+    v4_password: str = os.getenv("V4_PASSWORD", "")
     
     # CORS
-    cors_origins: List[str] = os.getenv("CORS_ORIGINS", "http://localhost:3000").split(",")
+    cors_origins_raw: str = os.getenv("CORS_ORIGINS", "http://localhost:3000")
+    
+    @property
+    def cors_origins(self) -> List[str]:
+        """Parse CORS origins from environment variable"""
+        return [origin.strip() for origin in self.cors_origins_raw.split(",")]
     
     # Session
     session_secret_key: str = os.getenv("SESSION_SECRET_KEY", "change-me-in-production")
@@ -47,6 +62,7 @@ class Settings(BaseSettings):
     class Config:
         env_file = ".env"
         case_sensitive = False
+        extra = "ignore"  # Ignore extra fields from environment
 
 
 # Global settings instance

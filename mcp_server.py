@@ -77,6 +77,11 @@ class MCPServer:
             "delete_recovery_point": self._handle_delete_recovery_point,
             "restore_recovery_point": self._handle_restore_recovery_point,
             "replicate_recovery_point": self._handle_replicate_recovery_point,
+            
+            # Entity operations
+            "list_vms": self._handle_list_vms,
+            "list_volume_groups": self._handle_list_volume_groups,
+            "get_entity_protection_summary": self._handle_get_entity_protection_summary,
         }
     
     async def process_message(self, message: MCPMessage) -> MCPMessage:
@@ -630,6 +635,104 @@ class MCPServer:
         """Get current timestamp as ISO format string"""
         from datetime import datetime
         return datetime.now().isoformat()
+    
+    # ==================== ENTITY HANDLERS ====================
+    
+    async def _handle_list_vms(self, message: MCPMessage) -> Dict[str, Any]:
+        """
+        Handle list VMs request
+        
+        Args:
+            message: MCP message
+            
+        Returns:
+            List of VMs
+        """
+        if not self.v4_handler:
+            return {"success": False, "error": "V4 handler not initialized"}
+        
+        try:
+            params = message.content.get("parameters", {})
+            result = await self.v4_handler.list_vms(**params)
+            
+            # Cache the result
+            if result.get("success") and message.session_id:
+                cache_key = f"{message.session_id}_vms_list"
+                self.recovery_points_cache[cache_key] = {
+                    "timestamp": self._get_timestamp(),
+                    "data": result.get("data")
+                }
+            
+            return result
+            
+        except Exception as e:
+            logger.error(f"Error listing VMs: {str(e)}")
+            return {"success": False, "error": str(e)}
+    
+    async def _handle_list_volume_groups(self, message: MCPMessage) -> Dict[str, Any]:
+        """
+        Handle list volume groups request
+        
+        Args:
+            message: MCP message
+            
+        Returns:
+            List of volume groups
+        """
+        if not self.v4_handler:
+            return {"success": False, "error": "V4 handler not initialized"}
+        
+        try:
+            params = message.content.get("parameters", {})
+            result = await self.v4_handler.list_volume_groups(**params)
+            
+            # Cache the result
+            if result.get("success") and message.session_id:
+                cache_key = f"{message.session_id}_vgs_list"
+                self.recovery_points_cache[cache_key] = {
+                    "timestamp": self._get_timestamp(),
+                    "data": result.get("data")
+                }
+            
+            return result
+            
+        except Exception as e:
+            logger.error(f"Error listing volume groups: {str(e)}")
+            return {"success": False, "error": str(e)}
+    
+    async def _handle_get_entity_protection_summary(self, message: MCPMessage) -> Dict[str, Any]:
+        """
+        Handle entity protection summary request
+        
+        Provides a comprehensive analysis of which VMs and VGs are protected
+        (have recovery points) and which are not.
+        
+        Args:
+            message: MCP message
+            
+        Returns:
+            Protection summary with statistics and entity lists
+        """
+        if not self.v4_handler:
+            return {"success": False, "error": "V4 handler not initialized"}
+        
+        try:
+            params = message.content.get("parameters", {})
+            result = await self.v4_handler.get_entity_protection_summary(**params)
+            
+            # Cache the result
+            if result.get("success") and message.session_id:
+                cache_key = f"{message.session_id}_protection_summary"
+                self.recovery_points_cache[cache_key] = {
+                    "timestamp": self._get_timestamp(),
+                    "data": result
+                }
+            
+            return result
+            
+        except Exception as e:
+            logger.error(f"Error getting entity protection summary: {str(e)}")
+            return {"success": False, "error": str(e)}
 
 
 # Example usage

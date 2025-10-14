@@ -12,33 +12,46 @@ import logging
 from contextlib import asynccontextmanager
 
 from together_ai_integration import TogetherAIClient
+from nai_integration import NAIClient
 from v4_endpoints_integration import V4EndpointsHandler
 from llama_agent import LLaMAAgent
 from mcp_server import MCPServer
+from response_formatter import ResponseFormatter
+from config import get_settings
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # Initialize components
-together_ai_client = None
+ai_client = None  # Will be either TogetherAIClient or NAIClient based on config
 v4_handler = None
 llama_agent = None
 mcp_server = None
+response_formatter = None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifespan context manager for startup and shutdown events"""
-    global together_ai_client, v4_handler, llama_agent, mcp_server
+    global ai_client, v4_handler, llama_agent, mcp_server, response_formatter
     
     # Startup
     logger.info("Initializing DRIVA Chatbot API...")
+    settings = get_settings()
     
     try:
-        # Initialize Together AI client
-        together_ai_client = TogetherAIClient()
-        logger.info("Together AI client initialized")
+        # Initialize AI client based on configuration
+        if settings.ai_provider.lower() == "nai":
+            ai_client = NAIClient()
+            logger.info("NAI (Nutanix AI) client initialized")
+        else:
+            ai_client = TogetherAIClient()
+            logger.info("Together AI client initialized")
+        
+        # Initialize Response Formatter with AI client
+        response_formatter = ResponseFormatter(ai_client)
+        logger.info("Response Formatter initialized")
         
         # Initialize V4 endpoints handler
         v4_handler = V4EndpointsHandler()
@@ -61,6 +74,9 @@ async def lifespan(app: FastAPI):
     
     # Shutdown
     logger.info("Shutting down DRIVA Chatbot API...")
+    if ai_client and hasattr(ai_client, 'close'):
+        await ai_client.close()
+        logger.info("AI client closed")
     # Add any cleanup logic here
 
 
@@ -92,12 +108,10 @@ class ChatRequest(BaseModel):
 
 class ChatResponse(BaseModel):
     """Response model for chat endpoint"""
-    response: str
-    action_type: str  # 'read' or 'write'
+    response: str  # Human-readable formatted response
+    action_type: str  # 'read', 'write', 'delete', 'restore', etc.
     executed_endpoint: Optional[str] = None
-    data: Optional[Dict[str, Any]] = None
     success: bool
-    message: Optional[str] = None
 
 
 @app.get("/")
@@ -113,13 +127,16 @@ async def root():
 @app.get("/health")
 async def health_check():
     """Detailed health check endpoint"""
+    settings = get_settings()
     return {
         "status": "healthy",
+        "ai_provider": settings.ai_provider,
         "components": {
-            "together_ai": together_ai_client is not None,
+            "ai_client": ai_client is not None,
             "v4_handler": v4_handler is not None,
             "llama_agent": llama_agent is not None,
-            "mcp_server": mcp_server is not None
+            "mcp_server": mcp_server is not None,
+            "response_formatter": response_formatter is not None
         }
     }
 
@@ -139,8 +156,8 @@ async def process_chat(request: ChatRequest):
     try:
         logger.info(f"Processing chat request: {request.prompt[:50]}...")
         
-        # Step 1: Get model instructions from Together AI
-        model_response = await together_ai_client.get_inference(
+        # Step 1: Get model instructions from AI client (Together AI or NAI)
+        model_response = await ai_client.get_inference(
             prompt=request.prompt,
             context=request.context
         )
@@ -205,14 +222,20 @@ async def process_chat(request: ChatRequest):
             # No action needed, just return response
             result = {"success": True, "data": None}
         
-        # Step 4: Format and return response
+        # Step 4: Format response using response formatter
+        formatted_message = await response_formatter.format_response(
+            action_type=agent_decision["action_type"],
+            method_name=agent_decision.get("method"),
+            result=result,
+            endpoint=agent_decision.get("endpoint")
+        )
+        
+        # Step 5: Return human-readable response
         return ChatResponse(
-            response=model_response.get("text", ""),
+            response=formatted_message,
             action_type=agent_decision["action_type"],
             executed_endpoint=agent_decision.get("endpoint"),
-            data=result.get("data"),
-            success=result.get("success", True),
-            message=result.get("message", "Request processed successfully")
+            success=result.get("success", True)
         )
         
     except Exception as e:
