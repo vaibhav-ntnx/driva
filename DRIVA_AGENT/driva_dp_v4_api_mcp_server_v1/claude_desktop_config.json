@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "nutanix-data-protection": {
+      "command": "uv",
+      "args": [
+        "--directory",
+        "/Users/abhishek/workDir/DRIVA/driva/DRIVA_AGENT/driva_dp_v4_api_mcp_server_v1",
+        "run",
+        "python",
+        "main.py"
+      ],
+      "env": {}
+    }
+  }
+}
+

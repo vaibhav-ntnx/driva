@@ -1,0 +1,25 @@
+[project]
+name = "driva-dp-v4-api-mcp-server-v1"
+version = "1.0.0"
+description = "MCP Server for Nutanix Data Protection v4 APIs"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "mcp[cli]>=1.17.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0.0",
+    "pytest-asyncio>=0.21.0",
+]
+
+[project.scripts]
+driva-dp-server = "main:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["."]

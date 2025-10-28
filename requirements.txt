@@ -17,6 +17,10 @@ together==1.1.0
 langchain==0.1.9
 langchain-community==0.0.24
 
+# Security Dependencies
+PyJWT==2.8.0
+cryptography==41.0.8
+
 # Logging and Monitoring
 python-json-logger==2.0.7
 

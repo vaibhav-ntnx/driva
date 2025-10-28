@@ -59,6 +59,15 @@ class Settings(BaseSettings):
     # Redis (optional)
     redis_url: str = os.getenv("REDIS_URL", "")
     
+    # Security Settings
+    security_enabled: bool = os.getenv("SECURITY_ENABLED", "true").lower() == "true"
+    encryption_key: str = os.getenv("ENCRYPTION_KEY", "")
+    session_timeout: int = int(os.getenv("SESSION_TIMEOUT", "3600"))
+    monitoring_enabled: bool = os.getenv("MONITORING_ENABLED", "true").lower() == "true"
+    audit_logging_enabled: bool = os.getenv("AUDIT_LOGGING_ENABLED", "true").lower() == "true"
+    approval_timeout: int = int(os.getenv("APPROVAL_TIMEOUT", "3600"))
+    emergency_auto_suspend: bool = os.getenv("EMERGENCY_AUTO_SUSPEND", "true").lower() == "true"
+    
     class Config:
         env_file = ".env"
         case_sensitive = False
